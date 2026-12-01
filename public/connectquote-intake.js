@@ -317,7 +317,7 @@
   }
 
   function wireCqCoverageStepOnce() {
-    const host = $("cq-dynamic");
+    const host = $("cq-coverage") || $("cq-dynamic");
     if (!host || host.dataset.cqCovBound === "1") return;
     host.dataset.cqCovBound = "1";
     host.addEventListener(
@@ -942,6 +942,246 @@
       const el = $(id);
       if (el) el.removeAttribute("required");
     });
+  }
+
+  function takeFieldNodes(id) {
+    const el = $(id);
+    if (!el || !el.parentNode) return [];
+    const nodes = [];
+    const label = el.previousElementSibling;
+    if (label && label.tagName === "LABEL") nodes.push(label);
+    nodes.push(el);
+    const hint = el.nextElementSibling;
+    if (
+      hint &&
+      (hint.classList.contains("cq-field-hint") ||
+        hint.classList.contains("prefill-confirm-hint"))
+    ) {
+      nodes.push(hint);
+    }
+    return nodes;
+  }
+
+  function layoutQuoteForm() {
+    const form = $("cq-form");
+    if (!form || form.dataset.cqLayout === "1") return;
+    form.dataset.cqLayout = "1";
+    const nameInput = $("first_name");
+    const nameRow = nameInput && nameInput.closest(".row");
+    const pay = $("payment-section");
+    if (nameRow && pay) {
+      nameRow.id = "cq-name-row";
+      let prompt = $("cq-name-label");
+      if (!prompt) {
+        prompt = document.createElement("p");
+        prompt.id = "cq-name-label";
+        prompt.className = "cq-name-label";
+        prompt.textContent = "Name on the policy";
+      }
+      pay.insertBefore(prompt, pay.firstChild);
+      pay.insertBefore(nameRow, prompt.nextSibling);
+    }
+    const streetRow = $("premise_street") && $("premise_street").closest(".row");
+    const stateRow = $("state") && $("state").closest(".row");
+    const ordered = [
+      ...takeFieldNodes("insured_name"),
+      streetRow,
+      stateRow,
+      ...takeFieldNodes("contact_email"),
+      ...takeFieldNodes("contact_phone"),
+      ...takeFieldNodes("is_owner"),
+      ...takeFieldNodes("business_class"),
+      ...takeFieldNodes("num_employees"),
+    ].filter(Boolean);
+    const marker = document.createElement("span");
+    form.insertBefore(marker, form.firstChild);
+    ordered.forEach((node) => {
+      if (node && node.parentNode) form.insertBefore(node, marker);
+    });
+    marker.remove();
+  }
+
+  function contactNamesFilled() {
+    return (
+      String($("first_name")?.value || "").trim() &&
+      String($("last_name")?.value || "").trim()
+    );
+  }
+
+  function applySavedQuote(data) {
+    if (data.quote_id) session.quote_id = data.quote_id;
+    if (data.quote) session.quote = { ...(session.quote || {}), ...data.quote };
+    if (data.quote_id || data.quote) updatePremiumDisplay();
+  }
+
+  async function saveContactName() {
+    if (session.nameSaveFlight) return session.nameSaveFlight;
+    session.nameSaveFlight = saveContactNameOnce().finally(() => {
+      session.nameSaveFlight = null;
+    });
+    return session.nameSaveFlight;
+  }
+
+  async function saveContactNameOnce() {
+    const first = String($("first_name")?.value || "").trim();
+    const last = String($("last_name")?.value || "").trim();
+    if (!first || !last) {
+      return {
+        ok: false,
+        message: "Enter your first and last name before payment.",
+      };
+    }
+    if (!session.submission_public_id) {
+      return { ok: false, message: "Get a quote before payment." };
+    }
+    if (
+      session.nameSavedFirst === first &&
+      session.nameSavedLast === last &&
+      session.quote_id
+    ) {
+      return {
+        ok: true,
+        quote_id: session.quote_id,
+        premium_changed: false,
+      };
+    }
+    const res = await fetch(API + "/api/coterie/contact-name", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        submission_public_id: session.submission_public_id,
+        first_name: first,
+        last_name: last,
+      }),
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      return {
+        ok: false,
+        message: data.message || "Could not save your name. Nothing was charged.",
+      };
+    }
+    session.nameSavedFirst = first;
+    session.nameSavedLast = last;
+    applySavedQuote(data);
+    if (data.premium_changed) {
+      showErr("The price refreshed. Review it, then pay.");
+    }
+    return data;
+  }
+
+  async function scheduleGuardAfterName() {
+    if (!wcIntentSelected() || session.guardStarted) return;
+    if (!$("quote-box")?.classList.contains("show")) return;
+    if (!contactNamesFilled()) return;
+    const saved = await saveContactName();
+    if (!saved?.ok) {
+      if (saved?.message) showErr(saved.message);
+      return;
+    }
+    session.guardStarted = true;
+    startGuardWcWithQuote().catch((err) => {
+      session.guardStarted = false;
+      showErr(err.message || String(err));
+    });
+  }
+
+  function wireNameForBind() {
+    ["first_name", "last_name"].forEach((id) => {
+      const el = $(id);
+      if (!el || el.dataset.nameBindBound === "1") return;
+      el.dataset.nameBindBound = "1";
+      el.addEventListener("change", () => {
+        if ($("quote-box")?.classList.contains("show")) scheduleGuardAfterName();
+      });
+    });
+  }
+
+  function stepValueLine(step) {
+    if (step.id === "section-appetite") {
+      const yes = step.querySelector('input[type="radio"][value="yes"]:checked');
+      return yes ? "Needs the full application" : "No";
+    }
+    const bits = [];
+    step.querySelectorAll(".cq-ext-field").forEach((el) => {
+      if (!isExtendedFieldVisible(el)) return;
+      if (el.dataset.currency === "true") {
+        const n = readCurrencyFieldValue(el);
+        if (Number.isFinite(n)) bits.push("$" + n.toLocaleString("en-US"));
+        return;
+      }
+      if (el.tagName === "SELECT") {
+        const label = el.options[el.selectedIndex]?.text || "";
+        if (el.value && label) bits.push(label);
+        return;
+      }
+      if (el.value) bits.push(el.value);
+    });
+    return bits.join(" · ");
+  }
+
+  function carrierStepComplete(step) {
+    if (step.id === "section-appetite") {
+      const names = new Set(
+        [...step.querySelectorAll('input[type="radio"]')].map((r) => r.name),
+      );
+      for (const name of names) {
+        if (!step.querySelector('input[name="' + name + '"]:checked')) return false;
+      }
+      return names.size > 0;
+    }
+    const fields = [...step.querySelectorAll(".cq-ext-field")].filter((el) =>
+      isExtendedFieldVisible(el),
+    );
+    if (!fields.length) return true;
+    return fields.every((el) => {
+      if (el.dataset.currency === "true") {
+        return Number.isFinite(readCurrencyFieldValue(el));
+      }
+      return String(el.value || "").trim() !== "";
+    });
+  }
+
+  function syncCarrierSteps() {
+    const steps = [...document.querySelectorAll("#cq-dynamic details.cq-step")];
+    let opened = false;
+    steps.forEach((step) => {
+      const done = carrierStepComplete(step);
+      let badge = step.querySelector(".cq-step-values");
+      if (!badge) {
+        const summary = step.querySelector("summary");
+        if (summary) {
+          badge = document.createElement("span");
+          badge.className = "cq-step-values";
+          summary.appendChild(badge);
+        }
+      }
+      if (badge) badge.textContent = done ? stepValueLine(step) : "";
+      if (!opened && !done) {
+        step.open = true;
+        opened = true;
+      } else {
+        step.open = false;
+      }
+    });
+  }
+
+  function relaxDynamicRequired(host) {
+    if (!host) return;
+    host.querySelectorAll("input, select, textarea").forEach((el) => {
+      if (!el.required) return;
+      el.dataset.cqRequired = "1";
+      el.removeAttribute("required");
+    });
+  }
+
+  function placeGuardWcIntent() {
+    const wrap = $("guard-wc-intent-wrap");
+    const coverage = $("cq-coverage");
+    if (!wrap || !coverage) return;
+    if (coverage.nextElementSibling !== wrap) {
+      coverage.insertAdjacentElement("afterend", wrap);
+    }
   }
 
   function initEmployeeCountField() {
@@ -1623,9 +1863,9 @@
     const items = schema?.appetiteKnockouts || [];
     if (!items.length) return "";
     let html =
-      '<details class="cq-section" id="section-appetite" open><summary>Eligibility <span class="cq-hint">Instant quote — business owners only</span></summary><div class="cq-section-body">';
+      '<details class="cq-section cq-step" id="section-appetite"><summary>Eligibility <span class="cq-hint">Instant quote — business owners only</span></summary><div class="cq-section-body">';
     html +=
-      '<p class="cq-knockout-intro">Answer <strong>Yes</strong> or <strong>No</strong> for each. If any activity applies, we will route you to our full application.</p>';
+      '<p class="cq-using">Using these unless you change them.</p><p class="cq-knockout-intro">Answer <strong>Yes</strong> or <strong>No</strong> for each. If any activity applies, we will route you to our full application.</p>';
     items.forEach((item) => {
       const name = "knockout_" + item.id;
       html +=
@@ -1666,51 +1906,69 @@
     return false;
   }
 
+  function renderStep(id, summary, body, { using = false } = {}) {
+    return (
+      '<details class="cq-section cq-step" id="' +
+      id +
+      '"><summary>' +
+      summary +
+      '</summary><div class="cq-section-body">' +
+      (using
+        ? '<p class="cq-using">Using these unless you change them.</p>'
+        : "") +
+      body +
+      "</div></details>"
+    );
+  }
+
   function renderSections(schema) {
-    let html = renderCoverageToggles(schema);
-    html += renderAppetiteKnockouts(schema);
+    let html = renderAppetiteKnockouts(schema);
 
     if (schema.sections?.rating) {
-      html +=
-        '<details class="cq-section" id="section-rating" open><summary>Business rating details <span class="cq-hint">Revenue, payroll &amp; month started — required for your quote</span></summary><div class="cq-section-body">';
+      let body = "";
       schema.fields
         .filter((f) => f.section === "rating")
         .forEach((f) => {
-          html += renderField(f);
+          body += renderField(f);
         });
-      html += "</div></details>";
+      html += renderStep(
+        "section-rating",
+        'Business rating details <span class="cq-hint">Revenue, payroll &amp; month started — required for your quote</span>',
+        body,
+      );
     }
 
     if (schema.sections?.bop) {
-      html +=
-        '<details class="cq-section" id="section-bop" open><summary>Property coverage (BOP)</summary><div class="cq-section-body">';
+      let body = "";
       schema.fields
         .filter((f) => f.section === "bop")
         .forEach((f) => {
-          html += renderField(f);
+          body += renderField(f);
         });
-      html += "</div></details>";
+      html += renderStep("section-bop", "Property coverage (BOP)", body, {
+        using: true,
+      });
     }
 
     if (schema.sections?.gl) {
-      html +=
-        '<details class="cq-section" id="section-gl" open><summary>General liability limits</summary><div class="cq-section-body">';
+      let body = "";
       schema.fields
         .filter((f) => f.section === "gl")
         .forEach((f) => {
-          html += renderField(f);
+          body += renderField(f);
         });
-      html += "</div></details>";
+      html += renderStep("section-gl", "General liability limits", body, {
+        using: true,
+      });
     }
 
-    html +=
-      '<details class="cq-section" id="section-policy" open><summary>Policy timing</summary><div class="cq-section-body">';
+    let policy = "";
     schema.fields
       .filter((f) => f.section === "policy")
       .forEach((f) => {
-        html += renderField(f);
+        policy += renderField(f);
       });
-    html += "</div></details>";
+    html += renderStep("section-policy", "Policy timing", policy);
 
     return html;
   }
@@ -1728,14 +1986,32 @@
     currentSchema = await fetchSchema();
     if (!currentSchema) {
       host.innerHTML = "";
+      const coverage = $("cq-coverage");
+      if (coverage) coverage.innerHTML = "";
       return;
     }
     if (isOwnerOnlyBlocked()) {
       cqAnalytics.disqualified("not_owner");
       host.innerHTML = ownerOnlyNoticeHtml();
+      const coverage = $("cq-coverage");
+      if (coverage) coverage.innerHTML = "";
       return;
     }
+    let coverage = $("cq-coverage");
+    if (!coverage) {
+      coverage = document.createElement("div");
+      coverage.id = "cq-coverage";
+      host.parentNode.insertBefore(coverage, host);
+    }
+    coverage.innerHTML = renderCoverageToggles(currentSchema);
     host.innerHTML = renderSections(currentSchema);
+    relaxDynamicRequired(host);
+    syncCarrierSteps();
+    if (!host.dataset.cqStepsBound) {
+      host.dataset.cqStepsBound = "1";
+      host.addEventListener("change", syncCarrierSteps);
+    }
+    placeGuardWcIntent();
     bindCoverageUi();
     wireCqCoverageStepOnce();
     bindCurrencyInputs();
@@ -1816,6 +2092,7 @@
         }
         syncCovChips();
         updateSectionVisibility();
+        syncCarrierSteps();
       });
     });
 
@@ -1910,6 +2187,10 @@
       o.location2_state = "";
       o.location2_zip = "";
     }
+    const fn = $("first_name");
+    const ln = $("last_name");
+    if (fn) o.first_name = String(fn.value || "").trim();
+    if (ln) o.last_name = String(ln.value || "").trim();
     return o;
   }
 
@@ -2796,7 +3077,9 @@
       '<input id="guard-officer-payroll" type="number" min="1" step="1" placeholder="Annual remuneration"/>' +
       "</div>" +
       "</div>";
-    $("quote-btn").insertAdjacentElement("beforebegin", wrap);
+    const coverage = $("cq-coverage");
+    if (coverage) coverage.insertAdjacentElement("afterend", wrap);
+    else $("quote-btn").insertAdjacentElement("beforebegin", wrap);
     wireGuardYearsField();
     syncGuardYearsFromForm();
     $("guard-wc-intent").addEventListener("change", () => {
@@ -2804,6 +3087,7 @@
       if (wcIntentSelected()) {
         syncGuardYearsFromForm();
         syncGuardEmrVisibility();
+        scheduleGuardAfterName();
       }
     });
     if ($("guard-owner")) {
@@ -3249,17 +3533,15 @@
         updatePremiumDisplay();
         $("quote-box").classList.add("show");
         $("payment-section").classList.add("show");
+        const formCard = $("cq-form")?.closest(".card");
+        if (formCard) formCard.classList.add("cq-form-receded");
         if (demoEnabled && !paymentBindReady) {
           applyInterimDemoPaymentUi();
         } else {
           applyPaymentSectionLabels();
         }
         $("quote-box").scrollIntoView({ behavior: "smooth", block: "start" });
-        if (wcIntentSelected()) {
-          startGuardWcWithQuote().catch((err) => {
-            showErr(err.message || String(err));
-          });
-        }
+        scheduleGuardAfterName();
       } catch (err) {
         cqAnalytics.track(
           "quote_error",
@@ -3278,6 +3560,13 @@
       cqAnalytics.bindClicked = true;
       cqAnalytics.track("bind_clicked", "bind", cqAnalytics.funnelMeta());
       if (!validateBeforeBind()) return;
+      const named = await saveContactName();
+      if (!named?.ok) {
+        showErr(named?.message || "Enter your first and last name before payment.");
+        return;
+      }
+      if (named.premium_changed) return;
+      scheduleGuardAfterName();
       if (!stripe || !cardElement) {
         showErr(
           demoEnabled
@@ -3358,6 +3647,13 @@
       cqAnalytics.bindClicked = true;
       cqAnalytics.track("bind_clicked", "bind_demo", cqAnalytics.funnelMeta());
       if (!validateBeforeBind()) return;
+      const named = await saveContactName();
+      if (!named?.ok) {
+        showErr(named?.message || "Enter your first and last name before payment.");
+        return;
+      }
+      if (named.premium_changed) return;
+      scheduleGuardAfterName();
       $("demo-btn").disabled = true;
       try {
         const data = await callDemoFinalize();
@@ -3379,6 +3675,8 @@
     ensureContactPhoneField();
     relaxNameRequiredFields();
     initEmployeeCountField();
+    layoutQuoteForm();
+    wireNameForBind();
     applyPrefill();
     applyPartnerDemoDefaults();
     await setupAddressLookup().catch(() => {});

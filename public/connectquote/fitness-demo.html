@@ -13,7 +13,7 @@
   <link rel="manifest" href="fitness-demo.webmanifest"/>
   <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='32' fill='%23ea580c'/%3E%3Ctext x='96' y='118' text-anchor='middle' font-family='Arial,sans-serif' font-size='72' font-weight='700' fill='white'%3ECQ%3C/text%3E%3C/svg%3E"/>
   <script src="https://js.stripe.com/v3/"></script>
-  <link rel="stylesheet" href="/static/connectquote-intake.css?v=20260806a"/>
+  <link rel="stylesheet" href="/static/connectquote-intake.css?v=20261201a"/>
   <style>
     :root { --brand: #ea580c; --brand-dark: #c2410c; --navy: #1B3A5F; }
     * { box-sizing: border-box; }
@@ -170,9 +170,9 @@
   ).replace(/\/$/, "");
   window.CONNECTQUOTE = { segment: "fitness", api: api, partnerDemo: true };
   var css = document.querySelector('link[rel="stylesheet"]');
-  if (css) css.href = api + "/static/connectquote-intake.css?v=20260806a";
+  if (css) css.href = api + "/static/connectquote-intake.css?v=20261201a";
   var s = document.createElement("script");
-  s.src = api + "/static/connectquote-intake.js?v=20260806a";
+  s.src = api + "/static/connectquote-intake.js?v=20261201a";
   document.body.appendChild(s);
 })();
 </script>

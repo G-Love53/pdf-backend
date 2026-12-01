@@ -8,6 +8,7 @@ import {
 } from "./coterieService.js";
 import {
   loadCoterieSession,
+  loadSubmissionContactName,
   resolveSubmissionContactEmail,
 } from "./coterieIntakeService.js";
 import { processCoteriePolicyWebhook } from "./coterieDocIngestService.js";
@@ -29,7 +30,19 @@ export async function processCoterieBindPayment({
   contactEmail = null,
 }) {
   const session = await loadCoterieSession(submissionPublicId);
-  const resolvedQuoteId = quoteId || session?.quoteId;
+  const contact = await loadSubmissionContactName(submissionPublicId);
+  if (!contact?.firstName || !contact?.lastName) {
+    return {
+      ok: false,
+      error: "NAME_REQUIRED",
+      message: "Enter your first and last name before payment.",
+    };
+  }
+  const namedQuoteId =
+    session?.contactFirstName && session?.contactLastName && session?.quoteId
+      ? session.quoteId
+      : null;
+  const resolvedQuoteId = namedQuoteId || quoteId || session?.quoteId;
   if (!resolvedQuoteId) {
     return { ok: false, error: "QUOTE_ID_REQUIRED" };
   }
@@ -110,7 +123,18 @@ export async function processCoterieDemoFinalize({ submissionPublicId, quoteId }
   }
 
   const session = await loadCoterieSession(submissionPublicId);
-  const resolvedQuoteId = quoteId || session?.quoteId;
+  const contact = await loadSubmissionContactName(submissionPublicId);
+  if (!contact?.firstName || !contact?.lastName) {
+    return {
+      ok: false,
+      error: "NAME_REQUIRED",
+      message: "Enter your first and last name before payment.",
+    };
+  }
+  const resolvedQuoteId =
+    (session?.contactFirstName && session?.contactLastName && session?.quoteId) ||
+    quoteId ||
+    session?.quoteId;
   if (!resolvedQuoteId || !session?.quoteSummary) {
     return { ok: false, error: "SESSION_NOT_FOUND" };
   }

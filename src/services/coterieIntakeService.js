@@ -335,6 +335,8 @@ export async function processConnectQuoteIntake(body, reqMeta = {}) {
           applicationId: appSummary.applicationId,
           quoteId: quoteSummary.quoteId,
           contactEmail: primaryEmail,
+          contactFirstName: String(form.first_name || "").trim() || null,
+          contactLastName: String(form.last_name || "").trim() || null,
           quoteSummary,
         });
       }
@@ -478,4 +480,173 @@ export async function resolveSubmissionContactEmail(
     String(raw.contact_email || raw.email || raw.applicant_email || "").trim() ||
     null
   );
+}
+
+function premiumCents(summary) {
+  const n = Number(summary?.premium ?? summary?.totalYearlyOwed ?? 0);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(n * 100);
+}
+
+export async function loadSubmissionContactName(submissionPublicId) {
+  const pool = getPool();
+  if (!pool || !submissionPublicId) return null;
+  const r = await pool.query(
+    `
+      SELECT c.first_name, c.last_name
+      FROM submissions s
+      JOIN clients c ON c.client_id = s.client_id
+      WHERE s.submission_public_id = $1
+      LIMIT 1
+    `,
+    [submissionPublicId],
+  );
+  const row = r.rows[0];
+  if (!row) return null;
+  return {
+    firstName: String(row.first_name || "").trim(),
+    lastName: String(row.last_name || "").trim(),
+  };
+}
+
+/**
+ * Write the typed name onto the client and the carrier quote before bind.
+ * A quote taken without a name is rebuilt so the bound quote is not "Insured Contact".
+ */
+export async function applyConnectQuoteContactName({
+  submissionPublicId,
+  firstName,
+  lastName,
+}) {
+  const first = String(firstName || "").trim();
+  const last = String(lastName || "").trim();
+  if (!first || !last) {
+    return {
+      ok: false,
+      status: 400,
+      error: "NAME_REQUIRED",
+      message: "Enter your first and last name before payment.",
+    };
+  }
+  if (!submissionPublicId) {
+    return { ok: false, status: 400, error: "SUBMISSION_REQUIRED" };
+  }
+
+  const pool = getPool();
+  if (!pool) return { ok: false, status: 503, error: "DB_UNAVAILABLE" };
+
+  const found = await pool.query(
+    `
+      SELECT submission_id, client_id, segment, raw_submission_json
+      FROM submissions
+      WHERE submission_public_id = $1
+      LIMIT 1
+    `,
+    [submissionPublicId],
+  );
+  const sub = found.rows[0];
+  if (!sub) return { ok: false, status: 404, error: "SESSION_NOT_FOUND" };
+
+  const form = {
+    ...(sub.raw_submission_json || {}),
+    first_name: first,
+    last_name: last,
+    segment: sub.segment,
+  };
+  const session = await loadCoterieSession(submissionPublicId);
+  const alreadyNamed =
+    session?.contactFirstName === first &&
+    session?.contactLastName === last &&
+    session?.quoteId;
+
+  await pool.query(
+    `
+      UPDATE clients
+      SET first_name = $2, last_name = $3, updated_at = NOW()
+      WHERE client_id = $1
+    `,
+    [sub.client_id, first, last],
+  );
+  await pool.query(
+    `
+      UPDATE submissions
+      SET raw_submission_json = COALESCE(raw_submission_json, '{}'::jsonb) || $2::jsonb
+      WHERE submission_id = $1
+    `,
+    [sub.submission_id, JSON.stringify({ first_name: first, last_name: last })],
+  );
+
+  if (alreadyNamed || !session?.applicationId || !isCoterieConfigured()) {
+    return {
+      ok: true,
+      quote_id: session?.quoteId || null,
+      premium: session?.quoteSummary?.premium ?? null,
+      premium_changed: false,
+      quote: session?.quoteSummary || null,
+    };
+  }
+
+  const types = Array.isArray(form.application_types) && form.application_types.length
+    ? form.application_types
+    : ["BOP"];
+  const akHash = resolveAkHash(sub.segment, form.business_class);
+  if (!akHash) {
+    return {
+      ok: false,
+      status: 400,
+      error: "QUOTE_REFRESH_FAILED",
+      message: "Could not attach your name to this quote.",
+    };
+  }
+
+  let bindableResponse;
+  try {
+    bindableResponse = await createBindableQuote(
+      buildBindableQuotePayload(form, {
+        akHash,
+        applicationId: session.applicationId,
+        applicationTypes: types,
+      }),
+    );
+  } catch (err) {
+    console.error("[coterie contact-name] requote failed:", err);
+    return {
+      ok: false,
+      status: err instanceof CoterieApiError ? err.status || 502 : 502,
+      error: "COTERIE_REQUOTE_FAILED",
+      message: "Could not attach your name to this quote. Nothing was charged.",
+    };
+  }
+
+  const quoteSummary = extractQuoteSummary(bindableResponse);
+  quoteSummary.applicationId = session.applicationId;
+  if (!quoteSummary.isSuccess || !quoteSummary.quoteId || shouldRouteToTraditionalRail(bindableResponse)) {
+    return {
+      ok: false,
+      status: 400,
+      error: "COTERIE_REQUOTE_FAILED",
+      message: "Could not attach your name to this quote. Nothing was charged.",
+    };
+  }
+
+  const previous = premiumCents(session.quoteSummary);
+  const next = premiumCents(quoteSummary);
+  const premiumChanged = previous > 0 && next > 0 && previous !== next;
+
+  await persistCoterieSession(sub.submission_id, {
+    ...session,
+    quoteId: quoteSummary.quoteId,
+    contactFirstName: first,
+    contactLastName: last,
+    quoteSummary,
+    nameAppliedAt: new Date().toISOString(),
+  });
+
+  return {
+    ok: true,
+    quote_id: quoteSummary.quoteId,
+    premium: quoteSummary.premium,
+    premium_changed: premiumChanged,
+    quote: quoteSummary,
+  };
 }

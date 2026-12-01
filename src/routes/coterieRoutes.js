@@ -5,6 +5,7 @@ import {
   listIntakeSchemasForSegment,
 } from "../config/connectQuoteIntakeSchema.js";
 import {
+  applyConnectQuoteContactName,
   processConnectQuoteIntake,
   loadCoterieSession,
 } from "../services/coterieIntakeService.js";
@@ -75,6 +76,21 @@ router.get("/api/coterie/session/:submissionPublicId", async (req, res) => {
     }
     return res.json({ ok: true, session });
   } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+router.post("/api/coterie/contact-name", async (req, res) => {
+  try {
+    const body = req.body || {};
+    const result = await applyConnectQuoteContactName({
+      submissionPublicId: body.submission_public_id,
+      firstName: body.first_name,
+      lastName: body.last_name,
+    });
+    return res.status(result.ok ? 200 : result.status || 400).json(result);
+  } catch (err) {
+    console.error("[coterie contact-name] error:", err);
     return res.status(500).json({ ok: false, error: err.message });
   }
 });

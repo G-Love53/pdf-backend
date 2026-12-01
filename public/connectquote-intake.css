@@ -601,3 +601,20 @@ input.zip-needs-confirm {
   color: #b91c1c;
   font-size: .85rem;
 }
+.cq-using {
+  margin: 0 0 10px;
+  font-size: .85rem;
+  color: #4b5563;
+}
+.cq-step-values {
+  margin-left: auto;
+  font-size: .8rem;
+  font-weight: 600;
+  color: #1B3A5F;
+}
+.cq-name-label {
+  margin: 0 0 8px;
+  font-weight: 700;
+}
+#cq-name-row { margin-bottom: 12px; }
+.cq-form-receded { opacity: 0.92; }

@@ -65,6 +65,8 @@ export async function recordSubmission({
         ON CONFLICT (primary_email)
         DO UPDATE SET
           primary_phone = COALESCE(EXCLUDED.primary_phone, clients.primary_phone),
+          first_name    = COALESCE(EXCLUDED.first_name, clients.first_name),
+          last_name     = COALESCE(EXCLUDED.last_name, clients.last_name),
           updated_at    = NOW()
         RETURNING client_id
       `,
